@@ -173,7 +173,7 @@ Deliver upload de vídeos de até 10GB direto para o storage S3 compatível (Min
 ### SI-03.6 — Expor endpoints de upload
 
 **Route:** POST /videos, POST /videos/:shortId/upload/parts, POST /videos/:shortId/upload/complete, DELETE /videos/:shortId/upload
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-upload.plan.md`
 **Authorization:** Authenticated (criação); Owner (demais rotas) — per `### Authorization Matrix`
 
 **Description:** Expõe o handshake de upload como API REST protegida por JWT, com DTOs validados e documentação OpenAPI.
@@ -208,7 +208,7 @@ Deliver upload de vídeos de até 10GB direto para o storage S3 compatível (Min
 ### SI-03.7 — Expor consulta, streaming e download
 
 **Route:** GET /videos/:shortId, GET /videos/:shortId/stream, GET /videos/:shortId/download
-**Test Specs:** _pending /plan-test-specs_
+**Test Specs:** see `nestjs-project/specs/videos-playback.plan.md`
 **Authorization:** Owner — per `### Authorization Matrix` (stream e download só com status `ready`)
 
 **Description:** Permite ao dono acompanhar o status do vídeo e obter URLs pré-assinadas para tocar (Range/206 no storage) e baixar.
