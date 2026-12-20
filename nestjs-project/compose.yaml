@@ -45,6 +45,11 @@ services:
       dockerfile: Dockerfile.worker.dev
     volumes:
       - .:/home/node/app
+    # A Windows host bind mount sends no inotify events into the container,
+    # so the TypeScript watch uses polling to see file changes.
+    environment:
+      TSC_WATCHFILE: DynamicPriorityPolling
+      TSC_WATCHDIRECTORY: DynamicPriorityPolling
     # init forwards SIGTERM to Node; the grace period lets BullMQ finish or
     # release the active job before the container stops.
     init: true
