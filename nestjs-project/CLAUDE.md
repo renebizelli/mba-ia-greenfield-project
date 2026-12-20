@@ -13,6 +13,11 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **MinIO:** `docker compose exec minio mc ready local` — expect `The cluster is ready`
+- **Redis:** `docker compose exec redis redis-cli ping` — expect `PONG`
+- **Bucket:** `docker compose ps -a createbuckets` — expect `Exited (0)`
+
+The `video-worker` container starts with the infrastructure. It has no port; check `docker compose logs video-worker` for `Video worker started`.
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -34,6 +39,13 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `minio` — S3-compatible object storage (Chainguard MinIO image), API port `9000`, console `9001`, user `streamtube` / `streamtube-secret`. Bucket `streamtube-videos` (private), created by the one-shot `createbuckets` service. CORS for browser uploads is set by `MINIO_API_CORS_ALLOW_ORIGIN`.
+- `redis` — Redis 7.4, port `6379`, BullMQ backend for the `video-processing` queue
+- `video-worker` — BullMQ consumer (`src/worker.ts`, `WorkerModule`) with ffmpeg/ffprobe; runs `npm run start:worker:dev`, compiles to `dist-worker/`. No HTTP port.
+
+Storage uses two S3 clients: `STORAGE_ENDPOINT` (`http://minio:9000`) for server calls, and `STORAGE_PUBLIC_ENDPOINT` (`http://localhost:9000`) only to sign URLs that the browser uses.
+
+The watch mode in `video-worker` does not see file changes made on a Windows host. After you change worker code, run `docker compose restart video-worker`.
 
 All verification and teardown commands run on the **host machine**:
 
@@ -90,6 +102,8 @@ Integration and e2e suites share a single test database. They **must** be run wi
 docker compose exec nestjs-api npm test -- --runInBand
 docker compose exec nestjs-api npm run test:e2e   # already configured
 ```
+
+Worker tests (`src/worker/*`) call the real `ffmpeg`/`ffprobe` binaries, MinIO and Redis. `Dockerfile.dev` installs ffmpeg, so they run in `nestjs-api`. Jest sets `QUEUE_PREFIX=bull-test` (`src/test/queue-test-env.ts`), so the running `video-worker` (prefix `bull`) never takes test jobs.
 
 Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
 
