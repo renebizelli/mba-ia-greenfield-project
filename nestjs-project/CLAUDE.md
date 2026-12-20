@@ -45,7 +45,7 @@ Services:
 
 Storage uses two S3 clients: `STORAGE_ENDPOINT` (`http://minio:9000`) for server calls, and `STORAGE_PUBLIC_ENDPOINT` (`http://localhost:9000`) only to sign URLs that the browser uses.
 
-The watch mode in `video-worker` does not see file changes made on a Windows host. After you change worker code, run `docker compose restart video-worker`.
+A Windows host bind mount sends no file events into the containers. So `video-worker` sets `TSC_WATCHFILE` and `TSC_WATCHDIRECTORY` to `DynamicPriorityPolling`, and its watch mode recompiles after a change (a few seconds later).
 
 All verification and teardown commands run on the **host machine**:
 
