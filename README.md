@@ -43,11 +43,11 @@ O projeto é um monorepo baseado em containers Docker. Cada subprojeto sobe sua 
 
 - **Frontend** (Next.js 16, App Router + React Server Components) — interface da plataforma. Segue o **modelo BFF**: o navegador nunca chama a API NestJS diretamente; todo tráfego passa por Route Handlers same-origin em `app/api/**`, que fazem proxy server-side para a API.
 - **API** (NestJS 11) — regras de negócio, autenticação (JWT + refresh token rotation), envio de e-mails e acesso ao banco.
-- **Database** (PostgreSQL 17) — usuários, canais e tokens de autenticação.
+- **Database** (PostgreSQL 17) — usuários, canais, tokens de autenticação e vídeos.
 - **Email Service** (Mailpit) — captura os e-mails transacionais (confirmação de conta e recuperação de senha) em uma UI local.
-- **Video Worker** (FFmpeg) — processamento de vídeos *(planejado — Fase 03)*.
-- **Object Storage** (S3/MinIO) — arquivos de vídeo e thumbnails *(planejado — Fase 03)*.
-- **Message Queue** — fila de processamento de vídeos *(planejado — Fase 03)*.
+- **Video Worker** (FFmpeg) — container `video-worker`, do mesmo código NestJS (`src/worker.ts`). Consome a fila, extrai duração e metadados com ffprobe, gera a thumbnail com ffmpeg e remove rascunhos abandonados (mais de 24 h).
+- **Object Storage** (MinIO, compatível com S3) — vídeos originais e thumbnails, em bucket privado. O navegador envia e lê os arquivos só por URLs assinadas.
+- **Message Queue** (BullMQ + Redis) — fila `video-processing`.
 
 O diagrama de arquitetura completo (C4) está em `docs/diagrams/software-arch.mermaid`.
 
@@ -55,12 +55,13 @@ O diagrama de arquitetura completo (C4) está em `docs/diagrams/software-arch.me
 
 Os dois subprojetos têm stacks Docker **separadas**. Suba primeiro o backend, rode as migrations e depois o frontend.
 
-### 1. Backend (NestJS + PostgreSQL + Mailpit)
+### 1. Backend (NestJS + PostgreSQL + Mailpit + MinIO + Redis + worker)
 
 ```bash
 cd nestjs-project
 
-# Sobe API, banco e Mailpit
+# Garanta que o .env existe (copie de .env.example)
+# Sobe API, banco, Mailpit, MinIO (+ criação do bucket), Redis e video-worker
 docker compose up -d
 
 # Instala dependências (apenas na primeira vez)
@@ -80,6 +81,9 @@ Serviços disponíveis:
 | API NestJS | http://localhost:3000 |
 | PostgreSQL | `localhost:5432` (db/user/senha: `streamtube`) |
 | Mailpit (UI de e-mails) | http://localhost:8025 |
+| MinIO API (S3) | http://localhost:9000 |
+| MinIO Console | http://localhost:9001 (usuário `streamtube` / senha `streamtube-secret`) |
+| Redis | `localhost:6379` |
 | Swagger (opcional) | http://localhost:3000/api/docs — habilite com `SWAGGER_ENABLED=true` |
 
 ### 2. Frontend (Next.js)
@@ -112,6 +116,8 @@ docker compose exec nestjs-api npm run test:cov       # cobertura
 
 Sufixos: `*.spec.ts` (unitário), `*.integration-spec.ts` (integração com banco real), `*.e2e-spec.ts` (end-to-end). Testes de integração/e2e rodam com `--runInBand`.
 
+Os testes do worker usam o ffmpeg, o MinIO e o Redis reais. A imagem `nestjs-api` já instala o ffmpeg. Os testes usam o prefixo de fila `bull-test`, por isso o `video-worker` em execução não consome os jobs dos testes.
+
 ### Frontend (Vitest + Playwright)
 
 ```bash
@@ -124,7 +130,7 @@ Sufixos: `*.test.ts(x)` (unitário), `*.integration.test.ts(x)` (Route Handlers 
 
 ## ✅ Funcionalidades implementadas
 
-**Fase 01 — Configuração base** e **Fase 02 — Autenticação** estão concluídas (backend + frontend).
+**Fase 01 — Configuração base** e **Fase 02 — Autenticação** estão concluídas (backend + frontend). **Fase 03 — Upload e processamento de vídeos** está concluída no backend (as telas entram nas Fases 04 e 05).
 
 ### Autenticação (Fase 02)
 
@@ -151,6 +157,26 @@ Telas e Route Handlers BFF (`next-frontend`):
 
 Segurança: senhas com **Argon2**, **JWT** com `JwtAuthGuard` global (opt-out via `@Public()`), **rotação de refresh token** com detecção de reuso, **rate limiting** (`ThrottlerGuard`) nos endpoints de auth, e sessão no navegador via **iron-session** (cookies HTTP-only).
 
+### Upload e processamento de vídeos (Fase 03)
+
+Fluxo: o usuário cria o vídeo como **rascunho** → envia o arquivo em partes **direto para o MinIO** (multipart com URLs assinadas, até **10 GB**, partes de 64 MiB) → confirma o upload → o worker processa o vídeo em segundo plano → status `ready`.
+
+Status do vídeo: `draft` → `processing` → `ready` ou `failed`. Cada vídeo tem uma **URL única** (`short_id` aleatório de 11 caracteres).
+
+Endpoints da API (todos exigem JWT; só o dono do vídeo tem acesso nesta fase):
+
+| Método & Rota | Descrição |
+|---------------|-----------|
+| `POST /videos` | Cria o rascunho e inicia o upload multipart |
+| `POST /videos/{shortId}/upload/parts` | Gera URLs assinadas para enviar as partes |
+| `POST /videos/{shortId}/upload/complete` | Conclui o upload, confere o tamanho e põe o vídeo na fila |
+| `DELETE /videos/{shortId}/upload` | Cancela o upload |
+| `GET /videos/{shortId}` | Status e metadados do vídeo |
+| `GET /videos/{shortId}/stream` | URL assinada para streaming (suporta Range/206) |
+| `GET /videos/{shortId}/download` | URL assinada para download (`Content-Disposition: attachment`) |
+
+Processamento (worker): extrai duração, resolução e codecs com **ffprobe** e gera a **thumbnail** de um frame com **ffmpeg**. Um arquivo inválido falha sem nova tentativa. Um erro temporário tem até 3 tentativas, com backoff exponencial. Um job de hora em hora remove os rascunhos com mais de 24 h.
+
 ## 🛠️ Estrutura do Projeto
 
 ```
@@ -160,7 +186,8 @@ green-field-ia-project/
 │   ├── phases/                          # Planos e implementação por fase
 │   │   ├── phase-01-configuracao-base/
 │   │   ├── phase-02-auth/               # Auth (backend)
-│   │   └── phase-02-auth-frontend/      # Auth (frontend)
+│   │   ├── phase-02-auth-frontend/      # Auth (frontend)
+│   │   └── phase-03-videos/             # Upload e processamento de vídeos
 │   └── diagrams/
 │       └── software-arch.mermaid        # Diagrama de arquitetura (C4)
 ├── nestjs-project/                      # Backend API (NestJS 11)
@@ -168,13 +195,18 @@ green-field-ia-project/
 │   │   ├── auth/                        # Cadastro, login, JWT, refresh, reset de senha
 │   │   ├── users/                       # Entidade e serviço de usuários
 │   │   ├── channels/                    # Canal 1:1 por usuário (nickname do e-mail)
+│   │   ├── videos/                      # Rascunho, upload multipart, streaming e download
+│   │   ├── storage/                     # Cliente S3 (MinIO) e URLs assinadas
+│   │   ├── queue/                       # Fila BullMQ (video-processing)
+│   │   ├── worker/                      # Video worker (ffmpeg, processor, limpeza)
 │   │   ├── mail/                        # Envio de e-mails (templates Handlebars)
 │   │   ├── common/                      # Filtros, pipes e exceptions de domínio
 │   │   ├── config/                      # Configs namespaced (Joi)
 │   │   └── database/                    # data-source, migrations e seeds
 │   ├── test/                            # Testes e2e
-│   ├── compose.yaml                     # Docker Compose (API + PostgreSQL + Mailpit)
-│   └── Dockerfile.dev
+│   ├── compose.yaml                     # Docker Compose (API, PostgreSQL, Mailpit, MinIO, Redis, worker)
+│   ├── Dockerfile.dev
+│   └── Dockerfile.worker.dev            # Imagem do video-worker (com ffmpeg)
 ├── next-frontend/                       # Frontend (Next.js 16, App Router)
 │   ├── app/                             # Rotas, layouts, páginas e Route Handlers BFF
 │   ├── components/                      # Componentes de auth, UI (shadcn) e ícones
@@ -195,7 +227,7 @@ green-field-ia-project/
 |------|-----------|--------|
 | **01** | Configuração Base do Projeto | ✅ Concluída |
 | **02** | Cadastro, Login e Gerenciamento de Conta | ✅ Concluída |
-| **03** | Upload e Processamento de Vídeos | ⏳ Planejada |
+| **03** | Upload e Processamento de Vídeos | ✅ Concluída (backend) |
 | **04** | Gerenciamento de Vídeos e Canal | ⏳ Planejada |
 | **05** | Página de Visualização do Vídeo | ⏳ Planejada |
 | **06** | Interações Sociais (Likes, Comentários, Inscrições) | ⏳ Planejada |
